@@ -1,11 +1,9 @@
-import { v4 as uuidv4 } from 'uuid'
-
 const BATCH_ID_KEY = 'ozone-workspace-batch-id'
 
 export const generateBatchId = (): string => {
   // Generate a unique ID with timestamp to ensure uniqueness across users
   const timestamp = Date.now()
-  const uuid = uuidv4()
+  const uuid = crypto.randomUUID()
   return `${timestamp}-${uuid}`
 }
 

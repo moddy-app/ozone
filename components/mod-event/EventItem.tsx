@@ -28,6 +28,7 @@ import { TextWithLinks } from '@/common/TextWithLinks'
 import { ModToolInfo } from './ModToolInfo'
 import { AgeAssuranceBadge } from './AgeAssuranceStateBadge'
 import { CopyButton } from '@/common/CopyButton'
+import { sanitizeEmailHtml } from '@/lib/sanitizeEmailHtml'
 
 import { useState, type JSX } from 'react'
 import { UserAgent } from '@/common/UserAgent'
@@ -173,7 +174,9 @@ const Email = ({
               </button>
               <div
                 className="border rounded-xs p-1 dark:border-gray-600"
-                dangerouslySetInnerHTML={{ __html: modEvent.event.content }}
+                dangerouslySetInnerHTML={{
+                  __html: sanitizeEmailHtml(modEvent.event.content),
+                }}
               />
             </div>
           )}

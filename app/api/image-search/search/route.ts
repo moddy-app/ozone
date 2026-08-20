@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import type { ImageSearchResult } from '@/lib/useImageSearch'
+import {
+  boundedInteger,
+  isSafeRemoteImageUrl,
+  rejectCrossSite,
+} from '@/lib/serverProxySecurity'
 
 // Server-side proxy to the image search service
 const IMAGE_SEARCH_API_URL = process.env.NEXT_PUBLIC_IMAGE_SEARCH_API_URL
@@ -55,17 +60,24 @@ function authHeaders(base: Record<string, string> = {}) {
 }
 
 function forwardSearchParams(from: URLSearchParams, to: URL) {
+  const bounds = {
+    threshold: [0, 256],
+    lookbackDays: [1, 3650],
+    limit: [1, 100],
+    timeout: [1, 30],
+  } as const
   for (const key of SEARCH_PARAMS) {
-    const value = from.get(key)
-    if (value !== null) {
-      to.searchParams.set(key, value)
-    }
+    const [min, max] = bounds[key]
+    const value = boundedInteger(from.get(key), min, max)
+    if (value !== null) to.searchParams.set(key, value)
   }
 }
 
 // GET proxies a raw-hash search (?hash=<64 hex>) or an image-URL search
 // (?url=<https://example.com/...>)
 export async function GET(request: NextRequest): Promise<ImageSearchResponse> {
+  const crossSite = rejectCrossSite(request)
+  if (crossSite) return crossSite
   if (!IMAGE_SEARCH_API_URL) {
     return notConfigured()
   }
@@ -78,6 +90,12 @@ export async function GET(request: NextRequest): Promise<ImageSearchResponse> {
       { error: 'Need either a hash or url' },
       { status: 400 },
     )
+  }
+  if (hash && !/^[a-fA-F0-9]{64}$/.test(hash)) {
+    return NextResponse.json({ error: 'Invalid image hash' }, { status: 400 })
+  }
+  if (url && !isSafeRemoteImageUrl(url)) {
+    return NextResponse.json({ error: 'Invalid image URL' }, { status: 400 })
   }
 
   try {
@@ -92,7 +110,8 @@ export async function GET(request: NextRequest): Promise<ImageSearchResponse> {
     const response = await fetch(target.toString(), {
       method: 'GET',
       headers: authHeaders(),
-      signal: request.signal,
+      cache: 'no-store',
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
     })
     return relay(response)
   } catch (error) {
@@ -102,6 +121,8 @@ export async function GET(request: NextRequest): Promise<ImageSearchResponse> {
 
 // POST proxies an image search to the image search service
 export async function POST(request: NextRequest): Promise<ImageSearchResponse> {
+  const crossSite = rejectCrossSite(request)
+  if (crossSite) return crossSite
   if (!IMAGE_SEARCH_API_URL) {
     return notConfigured()
   }
@@ -110,19 +131,30 @@ export async function POST(request: NextRequest): Promise<ImageSearchResponse> {
     const target = new URL('/api/search', IMAGE_SEARCH_API_URL)
     forwardSearchParams(request.nextUrl.searchParams, target)
 
+    const declaredLength = Number(request.headers.get('content-length') || '0')
+    if (declaredLength > 10 * 1024 * 1024) {
+      return NextResponse.json({ error: 'Image body too large' }, { status: 413 })
+    }
     const body = await request.arrayBuffer()
     if (body.byteLength === 0) {
       return NextResponse.json({ error: 'Empty image body' }, { status: 400 })
     }
+    if (body.byteLength > 10 * 1024 * 1024) {
+      return NextResponse.json({ error: 'Image body too large' }, { status: 413 })
+    }
 
     const contentType =
       request.headers.get('content-type') || 'application/octet-stream'
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(contentType)) {
+      return NextResponse.json({ error: 'Unsupported image type' }, { status: 415 })
+    }
 
     const response = await fetch(target.toString(), {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': contentType }),
       body,
-      signal: request.signal,
+      cache: 'no-store',
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(35_000)]),
     })
     return relay(response)
   } catch (error) {
